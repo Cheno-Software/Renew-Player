@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Renew-Player</title>
+<style>
+@font-face{font-family:RW;src:url(fonts/LiberationSerif-Regular.woff)}
+@font-face{font-family:RW;font-weight:700;src:url(fonts/LiberationSerif-Bold.woff)}
+:root{--bar:#f9d6d6;--fg:#111;--mut:#5b3b3b;--canvas:#f2b5b5;--press:#b9b9b9;--bw:3px}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden}
+body{display:flex;flex-direction:column;background:var(--canvas);color:var(--fg);font:14px/1.4 RW,serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+.bar,.status{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;background:var(--bar)}
+.top{border-bottom:var(--bw) solid var(--fg)}
+.status{border-top:var(--bw) solid var(--fg);color:var(--mut);font-size:13px}
+button{background:#fff;color:var(--fg);border:var(--bw) solid var(--fg);border-radius:6px;padding:5px 12px;font:inherit;cursor:pointer}
+button:hover{background:#e4e4e4}button:active{background:var(--press)}
+main{flex:1;min-height:0;display:flex;flex-wrap:wrap;gap:20px;padding:20px;overflow:auto}
+.sheet{background:#fff;border-radius:2px;box-shadow:0 0 0 var(--bw) var(--fg)}
+#stage{flex:3 1 420px;min-height:240px;display:flex;align-items:center;justify-content:center}
+video{width:100%;height:100%;min-height:0;object-fit:contain}
+#side{flex:1 1 220px;min-height:220px;contain:size;display:flex;flex-direction:column}
+#clear{align-self:flex-start;margin:8px}
+#queue{flex:1;min-height:0;overflow:auto;margin:0;padding:6px;list-style:none}
+#queue li{display:flex;gap:6px}
+#queue button.x{flex:none;width:auto;text-align:center;border-color:var(--fg);align-self:center}
+#queue button{flex:1;min-width:0;text-align:left;border-color:transparent;overflow-wrap:anywhere}
+#queue button[aria-current]{background:var(--press);border-color:var(--fg)}
+#queue li.empty{padding:8px;color:var(--mut)}
+#seek{flex:1 1 160px}
+input[type=range]{accent-color:var(--fg)}
+:root.fs .bar:first-child,:root.fs #side,:root.fs .status{display:none}
+:root.fs main{padding:0;flex-wrap:nowrap}
+:root.fs #stage{min-height:0;background:#000;box-shadow:none}
+.menu{position:relative}
+#openList{position:absolute;top:calc(100% + 6px);left:0;z-index:10;display:flex;flex-direction:column;gap:6px;width:max-content;padding:8px;background:var(--bar);border:var(--bw) solid var(--fg);border-radius:8px}
+#openList[hidden]{display:none}
+#stage{position:relative}
+video{position:absolute;inset:0;margin:auto}
+#stage.fit{background:none;box-shadow:none}
+#stage.fit video{background:#000;box-shadow:0 0 0 var(--bw) var(--fg)}
+:root.fs #stage.fit{background:#000}
+:root.fs #stage.fit video{box-shadow:none}
+:root.fs #ctl{position:fixed;left:0;right:0;bottom:0;z-index:20;padding-bottom:calc(8px + env(safe-area-inset-bottom));opacity:0;pointer-events:none}
+:root.fs #ctl.show{opacity:1;pointer-events:auto}
+:root.fs #ctl:has(:focus-visible){opacity:1;pointer-events:auto}
+@media (hover:hover){:root.fs #ctl{pointer-events:auto}:root.fs #ctl:hover{opacity:1}}
+main.touch{flex-direction:column;flex-wrap:nowrap}
+main.touch #stage{flex:3 0 240px}
+main.touch #side{flex:2 0 220px}
+:root:not(.fs) main.touch #ctl{flex:none;border:var(--bw) solid var(--fg)!important;border-radius:6px}
+</style></head><body>
+<div class="top bar">
+  <div class="menu"><button id="open" aria-expanded="false">Open ▾</button><div id="openList" hidden><button id="openFile">Open File…</button><button id="openFolder">Open Folder…</button></div></div>
+  <input id="files" type="file" accept=".mp4,.mp3,video/mp4,audio/mpeg" multiple hidden>
+  <input id="folder" type="file" webkitdirectory multiple hidden>
+</div>
+<main>
+  <div id="stage" class="sheet"><video id="v" playsinline></video></div>
+  <div id="side" class="sheet"><ul id="queue"></ul><button id="clear">Clear</button></div>
+</main>
+<div id="ctl" class="bar top" style="border-top:var(--bw) solid var(--fg);border-bottom:0">
+  <button id="prev">Previous</button><button id="play">Play</button><button id="next">Next</button>
+  <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+  <span id="time">0:00 / 0:00</span>
+  <label>Volume <input id="vol" type="range" min="0" max="1" step="0.05" value="1"></label>
+  <button id="full">Fullscreen</button>
+</div>
+<div class="status" id="status">Open an MP4 or MP3 to start.</div>
+<script>
+const $=id=>document.getElementById(id), v=$('v');
+let list=[], cur=-1, url='';
+function draw(){
+  $('queue').replaceChildren(...list.map((f,i)=>{
+    const li=document.createElement('li'), b=document.createElement('button');
+    b.textContent=f.name; if(i===cur) b.setAttribute('aria-current','true');
+    b.onclick=()=>load(i);
+    const x=document.createElement('button'); x.textContent='×'; x.className='x'; x.setAttribute('aria-label','Remove '+f.name); x.onclick=()=>remove(i);
+    li.append(b,x); return li;
+  }));
+  if(!list.length) $('queue').innerHTML='<li class="empty">The queue is empty.</li>';
+}
+function remove(i){
+  const wasCur=i===cur, playing=!v.paused;
+  list.splice(i,1);
+  if(!list.length) return $('clear').onclick();
+  if(i<cur) cur--;
+  if(wasCur) load(Math.min(i,list.length-1),playing); else draw();
+}
+function load(i,play=true){
+  if(i<0||i>=list.length) return;
+  if(url) URL.revokeObjectURL(url);
+  cur=i; url=URL.createObjectURL(list[i]); v.src=url;
+  if(play) v.play().catch(()=>{}); $('status').textContent=list[i].name; draw();
+}
+function add(input){
+  const start=list.length;
+  list.push(...[...input.files].filter(f=>/\.(mp4|mp3)$/i.test(f.name)).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})));
+  input.value='';
+  if(list.length===start) $('status').textContent='No MP4 or MP3 files found.';
+  else if(cur<0) load(start); else draw();
+}
+const fmt=s=>isFinite(s)?Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0'):'0:00';
+$('openFile').onclick=()=>$('files').click();
+$('openFolder').onclick=()=>$('folder').click();
+$('files').onchange=e=>add(e.target);
+$('folder').onchange=e=>add(e.target);
+$('clear').onclick=()=>{list=[];cur=-1;v.removeAttribute('src');v.load();if(url)URL.revokeObjectURL(url);url='';$('seek').value=0;$('time').textContent='0:00 / 0:00';$('status').textContent='Open an MP4 or MP3 to start.';draw()};
+$('play').onclick=()=>{if(cur<0)return; v.paused?v.play():v.pause()};
+v.onplay=()=>$('play').textContent='Pause';
+v.onpause=v.onemptied=()=>$('play').textContent='Play';
+$('prev').onclick=()=>load(cur-1);
+$('next').onclick=()=>load(cur+1);
+v.onended=()=>load(cur+1);
+v.onerror=()=>{if(cur>=0)$('status').textContent="Can't play "+list[cur].name+'. A codec may be missing.'};
+v.ontimeupdate=()=>{$('seek').value=v.duration?v.currentTime/v.duration*1000:0;$('time').textContent=fmt(v.currentTime)+' / '+fmt(v.duration)};
+$('seek').oninput=e=>{if(v.duration)v.currentTime=e.target.value/1000*v.duration};
+$('vol').oninput=e=>v.volume=e.target.value;
+const root=document.documentElement;
+const setFs=on=>{root.classList.toggle('fs',on);$('full').textContent=on?'Exit fullscreen':'Fullscreen'};
+$('full').onclick=()=>{
+  const on=!root.classList.contains('fs'); setFs(on);
+  if(on) root.requestFullscreen?.()?.catch(()=>{});
+  else if(document.fullscreenElement) document.exitFullscreen();
+};
+document.onfullscreenchange=()=>{if(!document.fullscreenElement)setFs(false)};
+v.ondblclick=()=>{if(matchMedia('(hover:hover)').matches)$('full').onclick()};
+const menu=show=>{$('openList').hidden=!show;$('open').setAttribute('aria-expanded',show)};
+$('open').onclick=()=>menu($('openList').hidden);
+document.addEventListener('click',e=>{if(e.target!==$('open'))menu(false)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')menu(false)});
+function fit(){
+  const s=$('stage'), w=v.videoWidth, ht=v.videoHeight;
+  s.classList.toggle('fit',!!w);
+  const k=w?Math.min(s.clientWidth/w,s.clientHeight/ht):0;
+  v.style.width=w?w*k+'px':''; v.style.height=w?ht*k+'px':'';
+}
+v.addEventListener('loadedmetadata',fit);
+v.addEventListener('resize',fit);
+v.addEventListener('emptied',fit);
+new ResizeObserver(fit).observe($('stage'));
+let hideTimer;
+const reveal=on=>{
+  clearTimeout(hideTimer); $('ctl').classList.toggle('show',on);
+  if(on) hideTimer=setTimeout(()=>reveal(false),3000);
+};
+$('stage').addEventListener('pointerup',e=>{if(e.pointerType!=='mouse')reveal(!$('ctl').classList.contains('show'))});
+for(const ev of ['pointerdown','input']) $('ctl').addEventListener(ev,e=>{if(e.pointerType!=='mouse')reveal(true)});
+$('full').addEventListener('click',()=>reveal(false));
+if(matchMedia('(pointer:coarse)').matches){
+  const m=document.querySelector('main'); m.classList.add('touch'); m.insertBefore($('ctl'),$('side'));
+}
+draw();
+</script></body></html>
