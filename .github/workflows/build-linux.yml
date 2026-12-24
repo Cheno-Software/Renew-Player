@@ -1,0 +1,60 @@
+name: Build Linux .deb
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: cargo install tauri-cli --version "^2.0.0" --locked
+      - run: cargo tauri build --bundles deb,appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renew-player-deb
+          path: src-tauri/target/release/bundle/deb/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renew-player-appimage
+          path: src-tauri/target/release/bundle/appimage/*.AppImage
+      - name: Make a .deb with GStreamer inside
+        run: |
+          VERSION=$(jq -r .version src-tauri/tauri.conf.json)
+          APP=$(realpath src-tauri/target/release/bundle/appimage/*.AppImage)
+          chmod +x "$APP"
+          (cd /tmp && "$APP" --appimage-extract > /dev/null)
+          R=/tmp/pkg
+          mkdir -p $R/DEBIAN $R/opt $R/usr/bin $R/usr/share/applications $R/usr/share/icons/hicolor/256x256/apps
+          mv /tmp/squashfs-root $R/opt/renew-player
+          chmod -R a+rX $R
+          printf '#!/bin/sh\nexec /opt/renew-player/AppRun "$@"\n' > $R/usr/bin/renew-player
+          chmod 755 $R/usr/bin/renew-player
+          cp "src-tauri/icons/128x128@2x.png" $R/usr/share/icons/hicolor/256x256/apps/renew-player.png
+          printf '[Desktop Entry]\nType=Application\nName=R-Player\nExec=renew-player\nIcon=renew-player\nCategories=AudioVideo;Player;\n' > $R/usr/share/applications/renew-player.desktop
+          printf 'Package: r-player\nVersion: %s\nArchitecture: amd64\nMaintainer: Renew-Player\nDescription: MP4 and MP3 player with GStreamer included\n' "$VERSION" > $R/DEBIAN/control
+          dpkg-deb --root-owner-group --build $R "R-Player_${VERSION}_amd64_bundled.deb"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renew-player-bundled-deb
+          path: R-Player_*_bundled.deb
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            R-Player_*_bundled.deb
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
